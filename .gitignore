@@ -1,0 +1,29 @@
+# Gradle
+.gradle/
+**/build/
+build/
+
+# Local configuration and signing material
+local.properties
+keystore.properties
+*.jks
+*.keystore
+
+# IDE
+.idea/
+*.iml
+.cxx/
+captures/
+*.hprof
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Build outputs
+*.apk
+*.ap_
+*.aab
+
+# Keep the Gradle wrapper jar tracked
+!gradle/wrapper/gradle-wrapper.jar

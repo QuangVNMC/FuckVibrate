@@ -1,8 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">NoVibration</string>
-    <string name="xposed_description">Completely disables all Android vibration at the VibratorManagerService layer in system_server.</string>
-    <string-array name="scope">
-        <item>android</item>
-    </string-array>
+    <string name="app_name">FuckVibrate</string>
+    <string name="xposed_description">Completely disables all Android vibration at the vibrator service layer in system_server.</string>
 </resources>

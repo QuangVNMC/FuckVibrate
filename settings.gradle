@@ -11,9 +11,8 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
-        maven { url 'https://api.xposed.info/' } // de.robv.android.xposed:api:82
     }
 }
 
-rootProject.name = "NoVibration"
+rootProject.name = "FuckVibrate"
 include(':app')

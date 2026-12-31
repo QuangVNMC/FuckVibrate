@@ -12,7 +12,6 @@ import java.util.Set;
 
 import io.github.libxposed.api.XposedInterface;
 import io.github.libxposed.api.XposedModule;
-import io.github.libxposed.api.XposedModuleInterface;
 
 public final class FuckVibrate extends XposedModule {
 
@@ -24,20 +23,23 @@ public final class FuckVibrate extends XposedModule {
     private static final int SCALE_MUTE = -100;
 
     private static final String[] MODERN_METHODS = {
-
+            // Binder entry points.
             "vibrate",
             "performHapticFeedback",
             "performHapticFeedbackForInputDevice",
+            "performHapticFeedbackWithEffect",
             "startVendorVibrationSession",
+            "startHapticGeneratorSession",
+            "setAlwaysOnEffect",
 
+            // Internal funnels also used by system services and shell commands.
             "vibrateInternal",
             "vibrateWithPermissionCheck",
             "vibrateWithoutPermissionCheck",
             "performHapticFeedbackInternal",
             "performHapticFeedbackForInputDeviceInternal",
             "startVendorVibrationSessionInternal",
-
-            "setAlwaysOnEffect",
+            "startHapticGeneratorSessionInternal",
     };
 
     private static final String[] LEGACY_METHODS = {
@@ -47,29 +49,43 @@ public final class FuckVibrate extends XposedModule {
 
     private static final String EXTERNAL_VIBRATION_START = "onExternalVibrationStart";
 
+    // Reference return types that callers treat as nullable (or whose state is optional).
+    private static final Set<String> SAFE_REFERENCE_RETURN_TYPES = new HashSet<>(Arrays.asList(
+            "android.os.ICancellationSignal",
+            "android.os.IBinder",
+            "com.android.server.vibrator.HalVibration",
+            "com.android.server.vibrator.VendorVibrationSession",
+            "android.os.ExternalVibrationScale"
+    ));
+
     private boolean mInstalled;
 
     @Override
     public void onSystemServerStarting(SystemServerStartingParam param) {
-        install(param.getClassLoader());
+        try {
+            install(param.getClassLoader());
+        } catch (Throwable ignored) {
+        }
     }
 
     @Override
     public void onPackageLoaded(PackageLoadedParam param) {
-        if ("android".equals(param.getPackageName())) {
-            ClassLoader classLoader = null;
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
-                    classLoader = param.getDefaultClassLoader();
-                } catch (Throwable ignored) {
-
-                }
+        if (!"android".equals(param.getPackageName())) {
+            return;
+        }
+        ClassLoader classLoader = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            try {
+                classLoader = param.getDefaultClassLoader();
+            } catch (Throwable ignored) {
             }
-            if (classLoader == null) {
-
-                classLoader = getClass().getClassLoader();
-            }
+        }
+        if (classLoader == null) {
+            classLoader = getClass().getClassLoader();
+        }
+        try {
             install(classLoader);
+        } catch (Throwable ignored) {
         }
     }
 
@@ -87,10 +103,13 @@ public final class FuckVibrate extends XposedModule {
             return;
         }
 
-        mInstalled = true;
         boolean modern = VIBRATOR_MANAGER_SERVICE.equals(service.getName());
-        hookMethods(service, modern ? MODERN_METHODS : LEGACY_METHODS);
-        hookExternalVibrationStart(service);
+        int hooked = hookMethods(service, modern ? MODERN_METHODS : LEGACY_METHODS);
+        hooked += hookExternalVibrationStart(service);
+
+        if (hooked > 0) {
+            mInstalled = true;
+        }
     }
 
     private static Class<?> findService(ClassLoader classLoader) {
@@ -103,40 +122,53 @@ public final class FuckVibrate extends XposedModule {
 
     private static Class<?> findClass(String name, ClassLoader classLoader) {
         try {
-
             return Class.forName(name, false, classLoader);
         } catch (Throwable ignored) {
             return null;
         }
     }
 
-    private void hookMethods(Class<?> clazz, String[] names) {
+    private int hookMethods(Class<?> clazz, String[] names) {
         Set<String> targets = new HashSet<>(Arrays.asList(names));
-
         Method[] methods;
         try {
             methods = clazz.getDeclaredMethods();
         } catch (Throwable ignored) {
-            return;
+            return 0;
         }
 
+        int hooked = 0;
         for (Method method : methods) {
-            if (!targets.contains(method.getName()) || method.isSynthetic() || method.isBridge()) {
+            if (!targets.contains(method.getName())
+                    || method.isSynthetic() || method.isBridge()) {
                 continue;
             }
-            final Object result = defaultValue(method.getReturnType());
+            Class<?> returnType = method.getReturnType();
+            if (!isSafeReturnType(returnType)) {
+                continue;
+            }
+            final Object result = defaultValue(returnType);
             try {
                 hook(method)
                         .setId(hookId(method))
                         .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                         .intercept(chain -> result);
+                hooked++;
             } catch (Throwable ignored) {
-
             }
         }
+        return hooked;
     }
 
-    private void hookExternalVibrationStart(Class<?> service) {
+    private static boolean isSafeReturnType(Class<?> type) {
+        if (type == void.class || type == boolean.class || type == int.class) {
+            return true;
+        }
+        return !type.isPrimitive() && SAFE_REFERENCE_RETURN_TYPES.contains(type.getName());
+    }
+
+    private int hookExternalVibrationStart(Class<?> service) {
+        int hooked = 0;
         Set<Class<?>> visited = new HashSet<>();
 
         ClassLoader loader = service.getClassLoader();
@@ -144,30 +176,30 @@ public final class FuckVibrate extends XposedModule {
             loader = getClass().getClassLoader();
         }
         Class<?> external = findClass(service.getName() + "$ExternalVibratorService", loader);
-        if (external != null) {
-            visited.add(external);
-            hookExternalVibrationStartOn(external);
+        if (external != null && visited.add(external)) {
+            hooked += hookExternalVibrationStartOn(external);
         }
 
         try {
             for (Class<?> inner : service.getDeclaredClasses()) {
                 if (visited.add(inner)) {
-                    hookExternalVibrationStartOn(inner);
+                    hooked += hookExternalVibrationStartOn(inner);
                 }
             }
         } catch (Throwable ignored) {
-
         }
+        return hooked;
     }
 
-    private void hookExternalVibrationStartOn(Class<?> clazz) {
+    private int hookExternalVibrationStartOn(Class<?> clazz) {
         Method[] methods;
         try {
             methods = clazz.getDeclaredMethods();
         } catch (Throwable ignored) {
-            return;
+            return 0;
         }
 
+        int hooked = 0;
         for (Method method : methods) {
             if (!EXTERNAL_VIBRATION_START.equals(method.getName())
                     || method.isSynthetic() || method.isBridge()) {
@@ -181,26 +213,38 @@ public final class FuckVibrate extends XposedModule {
                             .setId(hookId(method))
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                             .intercept(chain -> SCALE_MUTE);
+                    hooked++;
                 } else if (!returnType.isPrimitive()) {
-
-                    final Object fallback = createMutedExternalVibrationScale(returnType);
                     hook(method)
                             .setId(hookId(method))
                             .setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
-                            .intercept(chain -> mutedExternalVibrationScale(returnType, fallback));
+                            .intercept(chain -> mutedExternalVibrationScale(returnType, chain));
+                    hooked++;
                 }
-
             } catch (Throwable ignored) {
-
             }
         }
+        return hooked;
     }
 
-    private static Object mutedExternalVibrationScale(Class<?> scaleClass, Object fallback) {
+    /**
+     * Always returns a muted scale. Prefer a freshly constructed muted instance; if the
+     * scale class shape changed, fall back to muting the scale returned by the original method.
+     */
+    private static Object mutedExternalVibrationScale(Class<?> scaleClass,
+            XposedInterface.Chain chain) {
         try {
             return createMutedExternalVibrationScale(scaleClass);
-        } catch (Throwable ignored) {
-            return fallback;
+        } catch (Throwable createFailure) {
+            try {
+                Object original = chain.proceed();
+                if (original != null) {
+                    muteExternalVibrationScale(original);
+                }
+                return original;
+            } catch (Throwable ignored) {
+                return null;
+            }
         }
     }
 
@@ -208,7 +252,12 @@ public final class FuckVibrate extends XposedModule {
         Constructor<?> constructor = scaleClass.getDeclaredConstructor();
         constructor.setAccessible(true);
         Object scale = constructor.newInstance();
+        muteExternalVibrationScale(scale);
+        return scale;
+    }
 
+    private static void muteExternalVibrationScale(Object scale) throws Exception {
+        Class<?> scaleClass = scale.getClass();
         Field level = findField(scaleClass, "scaleLevel");
         if (level == null) {
             throw new IllegalStateException(scaleClass.getName() + " has no scaleLevel field");
@@ -225,18 +274,13 @@ public final class FuckVibrate extends XposedModule {
             level.set(scale, muted);
         }
 
+        // Zero every instance float scale field (future Android versions may add/rename them).
         for (Field field : scaleClass.getDeclaredFields()) {
-            if (field.getType() != float.class) {
-                continue;
-            }
-            String name = field.getName();
-            if ("adaptiveHapticsScale".equals(name) || "scaleFactor".equals(name)) {
+            if (!Modifier.isStatic(field.getModifiers()) && field.getType() == float.class) {
                 field.setAccessible(true);
                 field.setFloat(scale, 0f);
             }
         }
-
-        return scale;
     }
 
     private static Object findNamedConstant(Class<?> type, String name) {
@@ -260,7 +304,6 @@ public final class FuckVibrate extends XposedModule {
                         return value;
                     }
                 } catch (Throwable ignored) {
-
                 }
             }
         }
@@ -303,7 +346,6 @@ public final class FuckVibrate extends XposedModule {
             try {
                 return current.getDeclaredField(name);
             } catch (NoSuchFieldException ignored) {
-
             }
         }
         return null;

@@ -1,5 +1,6 @@
+# Keep the libxposed entry class and callbacks referenced from META-INF/xposed/java_init.list.
 -dontwarn io.github.libxposed.annotation.**
--adaptresourcefilecontents META-INF/xposed/java_init.list
--keep,allowoptimization,allowobfuscation public class * extends io.github.libxposed.api.XposedModule {
+-keep,allowoptimization public class * extends io.github.libxposed.api.XposedModule {
     public <init>();
+    public *;
 }
